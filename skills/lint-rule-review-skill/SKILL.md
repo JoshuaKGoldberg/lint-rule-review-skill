@@ -43,9 +43,9 @@ Pick from the `design.md` list in the index by the kind of change:
 
 - **New rule:** whether it belongs, its scope, overlap with other rules, type information, options, and preset placement.
 - **Change to an established rule:** semver impact, sibling rules that need the same change, and whether the change serves the issue.
-  Skip the rest of the `design.md` list, but find where the changed behavior came from: run `git log -L` or `git blame` on the base version of the lines the PR changes or removes, and read the PR or issue that added them.
-  If the old behavior was deliberate, the PR may be fixing the wrong place or going the wrong direction.
-  Separately, if the PR changes other code in the repo just so it passes the rule, the rule now reports more, so check that this is intended.
+  Skip the rest of the `design.md` list, but find where the changed behavior came from: run `git log -L` or `git blame` on the base version of the lines the PR changes or removes, read the PR or issue that added them, and record what you found in Coverage.
+  If the old behavior was deliberate, the PR may be fixing the wrong place or going the wrong direction, so raise that as a blocking question unless the PR or its issue already settles it with a maintainer.
+  If the PR changes other code in the repo just so it passes the rule, users will have to make the same edits, so treat that as a breaking change that needs a reason from that history or a maintainer, not just the PR's own intent.
 
 If the PR is rough, such as having no tests yet or a design that needs rethinking, stop at a high-level review and say so, and skip mutation, which can't tell you anything without tests.
 Still try the rule on a few cases, since a real bug is worth reporting at any stage.
@@ -122,6 +122,7 @@ For any rule, assume that a change to `skip`, `only`, or `dependencyConstraints`
 **Mutate the conditions.** Run the bundled script from the repo root.
 It needs Node 22.18 or newer, which may differ from the version the repo pins.
 Each mutant is one test run, so run it in the background.
+To stop a run, kill its process by ID, never by name with `pkill`, which also kills other test runs on the machine, such as other reviews.
 It edits the rule in place, so anything else you run in the meantime has to use a copy of the rule saved under a temporary name:
 
 ```bash
@@ -177,6 +178,7 @@ For each new helper, also grep `util` and sibling rules for the same logic, as s
 Picking selectively is how a category that clearly matches gets skipped.
 If a change sends inputs into a different existing branch, run the categories that fit that branch on the inputs it now gets, such as every contextual-type position for a branch that reads the contextual type.
 Record this in the review's Coverage section, one line per behavior.
+Also name every bullet in those `extra-checks.md` sections in Coverage once, with the case you ran or a few words on why it doesn't apply, because those are the checks that get skipped.
 Decide the correct behavior before running each case, because it stops you rationalizing whatever comes back.
 Print message data as well as report counts, since a wrong type name in a message is a bug too.
 Pair a case in new syntax with a control in old syntax, such as a symbol key with the same case using a string key.
@@ -280,6 +282,10 @@ Evidence: <What you ran and what happened, or "not reproduced">
 ## Coverage
 
 <One line per behavior the PR adds or changes: each category that applies, and the case you ran for it or why no case is possible>
+
+<For a change to an established rule, where the changed behavior came from>
+
+<Each bullet of the extra-checks.md sections step 4 names, with the case you ran or why it doesn't apply>
 
 ## Not checked
 
