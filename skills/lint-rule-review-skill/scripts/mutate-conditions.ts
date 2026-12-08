@@ -50,14 +50,17 @@ const nullCheck = /^[^&|]*[^!=]===? *(?:null|undefined)$|^!\w+$/;
 const usage =
 	'Usage: --file <rule> --test "<command>" [--base <ref> | --diff <file> | --lines 10-40,55] [--max 60] [--timeout 180] [--out <file>] [--typescript <path>]';
 
+interface FileDiff {
+	added: Set<number>;
+	hunks: Hunk[];
+}
+
 /**
  * One hunk of a unified diff, with the text of each side.
  */
-export interface Hunk {
-	/** The first changed line, numbered in the new file. */
+interface Hunk {
+	/** The first changed line, numbered in the new file, or a line next to a removal. */
 	firstChange: number;
-	/** Whether the old side is empty because the file is new. */
-	isNewFile: boolean;
 	newLines: string[];
 	newNoNewline: boolean;
 	/** The new side's first line, or the line it follows when that side is empty. */
@@ -66,26 +69,10 @@ export interface Hunk {
 	oldNoNewline: boolean;
 }
 
-interface FileDiff {
-	added: Set<number>;
-	hunks: Hunk[];
-}
-
 /**
- * Reads added line numbers for one file from a unified diff with any amount of context.
+ * Reads one file's added lines and hunks from a unified diff with any amount of context, matching its path by suffix if not exactly.
  */
-export function addedLines(diff: string, file: string) {
-	return fileDiff(diff, file).added;
-}
-
-/**
- * Reads one file's hunks from a unified diff, matching its path as addedLines does.
- */
-export function diffHunks(diff: string, file: string) {
-	return fileDiff(diff, file).hunks;
-}
-
-function fileDiff(diff: string, file: string): FileDiff {
+export function fileDiff(diff: string, file: string): FileDiff {
 	const byFile = parseDiff(diff);
 	const exact = byFile.get(file);
 
@@ -152,17 +139,16 @@ function parseDiff(diff: string) {
 			byFile.set(target, current);
 			hunk = undefined;
 		} else {
-			const header = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(text);
+			const header = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(text);
 
 			if (header) {
-				const [, oldStart, oldCount = "1", newStart, newCount = "1"] = header;
+				const [, oldCount = "1", newStart, newCount = "1"] = header;
 
 				line = Number(newStart);
 				newLeft = Number(newCount);
 				oldLeft = Number(oldCount);
 				hunk = {
 					firstChange: 0,
-					isNewFile: oldStart === "0" && oldLeft === 0,
 					newLines: [],
 					newNoNewline: false,
 					newStart: line,
@@ -191,7 +177,6 @@ export function findHunkReverts(hunks: Hunk[], original: string) {
 		const index = newLines.length ? hunk.newStart - 1 : hunk.newStart;
 
 		if (
-			hunk.isNewFile ||
 			index > fileLines.length ||
 			fileLines.slice(index, index + newLines.length).join("\n") !==
 				newLines.join("\n")
@@ -199,15 +184,14 @@ export function findHunkReverts(hunks: Hunk[], original: string) {
 			continue;
 		}
 
-		const withNewline = (lines: string[], noNewline: boolean) =>
-			lines.length ? lines.join("\n") + (noNewline ? "" : "\n") : "";
 		const start = fileLines
 			.slice(0, index)
 			.reduce((offset, text) => offset + text.length + 1, 0);
 		const from = withNewline(newLines, hunk.newNoNewline);
 		const to = withNewline(oldLines, hunk.oldNoNewline);
 
-		if (from !== to) {
+		// Reverting a new file would empty it, which only says the file is used.
+		if (from !== to && (to || from !== original)) {
 			mutants.push({
 				end: start + from.length,
 				from,
@@ -221,6 +205,10 @@ export function findHunkReverts(hunks: Hunk[], original: string) {
 	}
 
 	return mutants;
+}
+
+function withNewline(lines: string[], noNewline: boolean) {
+	return lines.length ? lines.join("\n") + (noNewline ? "" : "\n") : "";
 }
 
 /**
