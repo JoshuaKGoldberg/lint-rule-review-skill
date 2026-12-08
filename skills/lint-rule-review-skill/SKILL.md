@@ -33,7 +33,7 @@ The references come from several projects, so if a pattern contradicts what the 
 
 The references are large, so don't read them end to end.
 Start from [references/index.md](references/index.md), which lists every pattern: skim every title, and read the sections that fit this change.
-Also read [references/extra-checks.md](references/extra-checks.md), which is short and covers tool pitfalls, running rules over real code, typescript-eslint CI variants, and checks for fixers and suggestions, import rules, and Flint.
+Also read [references/extra-checks.md](references/extra-checks.md), which is short and covers tool pitfalls, running rules over real code, typescript-eslint CI variants, and checks for rule logic, fixers and suggestions, import rules, and Flint.
 
 If the PR changes several rules, set up the CI matrix once, take each rule through mutation, head-vs-base cases, and adversarial cases, then do the rest of step 4 once for the whole PR: the real-code run, the cross-rule pass, big suggestions, the CI-variant runs, and cleanup.
 
@@ -43,6 +43,9 @@ Pick from the `design.md` list in the index by the kind of change:
 
 - **New rule:** whether it belongs, its scope, overlap with other rules, type information, options, and preset placement.
 - **Change to an established rule:** semver impact, sibling rules that need the same change, and whether the change serves the issue.
+  Also find where the behavior being changed came from, with `git log -L` or `git blame` on the lines the PR changes, and read the PR or issue that added it.
+  If the old behavior was deliberate, the fix may need to go somewhere else or the other way.
+  If the PR changes other code in the repo just so it passes the rule, the rule now reports more, so check that this is intended.
   Skip the rest.
 
 If the PR is rough, such as having no tests yet or a design that needs rethinking, stop at a high-level review and say so, and skip mutation, which can't tell you anything without tests.
@@ -98,6 +101,8 @@ Don't ask whether it's correct, ask whether it should be there as written:
   Implementation details don't belong on the page.
 - Does this docs example carry code it doesn't need?
   Suggest trimming anything beyond what shows the behavior.
+- Is it true?
+  Check each claim about TypeScript, JavaScript, or the rule by running it, and check that a list or table of forms includes every form the rule reports.
 - Is the sentence precise?
   Watch for wording that sounds universal or always true when it isn't, and suggest a rewrite.
 
@@ -129,6 +134,8 @@ node <skill-dir>/scripts/mutate-conditions.ts --file <rule> --test "<test comman
 `--base` limits mutants to lines the PR changed, and `--diff <file>` does the same from a diff.
 Omit both to mutate a whole new rule.
 Mutants run in source order up to `--max`, 60 by default, so raise it if the summary shows any not tested.
+With `--base` or `--diff`, the script first reverts each hunk of the rule's diff on its own.
+A surviving `revert-hunk` means no test needs that change, or, for a hunk that only removed code, that no test shows why it went, so run a case for it through the head-vs-base comparison below.
 If the tests run from a package folder, run the script from there. `--out <file>` saves the full results, and a short list of survivors always prints last.
 It first checks that the tests fail when the rule throws, and stops if they don't, because then they aren't exercising the rule.
 The script restores the file when it finishes or is stopped.

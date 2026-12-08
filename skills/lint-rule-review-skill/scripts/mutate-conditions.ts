@@ -5,6 +5,7 @@
 //
 //   node mutate-conditions.ts --file src/rules/foo.ts --test "pnpm vitest run foo"
 //     Limit to changed lines with one of: --base origin/main | --diff pr.diff | --lines 10-40,55
+//     With --base or --diff, it also reverts each hunk of the file's diff on its own, before the other mutants.
 //     Other options: [--max 60] [--timeout 180] [--out results.json] [--typescript <path to a typescript 5 or 6 package>]
 //
 // This edits the rule file in place, so don't run anything else against the rule until it finishes.
@@ -50,10 +51,42 @@ const usage =
 	'Usage: --file <rule> --test "<command>" [--base <ref> | --diff <file> | --lines 10-40,55] [--max 60] [--timeout 180] [--out <file>] [--typescript <path>]';
 
 /**
+ * One hunk of a unified diff, with the text of each side.
+ */
+export interface Hunk {
+	/** The first changed line, numbered in the new file. */
+	firstChange: number;
+	/** Whether the old side is empty because the file is new. */
+	isNewFile: boolean;
+	newLines: string[];
+	newNoNewline: boolean;
+	/** The new side's first line, or the line it follows when that side is empty. */
+	newStart: number;
+	oldLines: string[];
+	oldNoNewline: boolean;
+}
+
+interface FileDiff {
+	added: Set<number>;
+	hunks: Hunk[];
+}
+
+/**
  * Reads added line numbers for one file from a unified diff with any amount of context.
  */
 export function addedLines(diff: string, file: string) {
-	const byFile = linesByFile(diff);
+	return fileDiff(diff, file).added;
+}
+
+/**
+ * Reads one file's hunks from a unified diff, matching its path as addedLines does.
+ */
+export function diffHunks(diff: string, file: string) {
+	return fileDiff(diff, file).hunks;
+}
+
+function fileDiff(diff: string, file: string): FileDiff {
+	const byFile = parseDiff(diff);
 	const exact = byFile.get(file);
 
 	if (exact) {
@@ -64,23 +97,50 @@ export function addedLines(diff: string, file: string) {
 		([target]) => file.endsWith(`/${target}`) || target.endsWith(`/${file}`),
 	);
 
-	return new Set(matching.flatMap(([, lines]) => [...lines]));
+	return {
+		added: new Set(matching.flatMap(([, { added }]) => [...added])),
+		hunks: matching.flatMap(([, { hunks }]) => hunks),
+	};
 }
 
-function linesByFile(diff: string) {
-	const byFile = new Map<string, Set<number>>();
-	let added = new Set<number>();
+function parseDiff(diff: string) {
+	const byFile = new Map<string, FileDiff>();
+	let current: FileDiff = { added: new Set(), hunks: [] };
+	let hunk: Hunk | undefined;
+	let lastSide: "both" | "new" | "old" = "both";
 	let line = 0;
 	let newLeft = 0;
+	let oldLeft = 0;
 
 	for (const text of diff.split("\n")) {
-		if (newLeft > 0) {
+		if (text.startsWith("\\")) {
+			// "\ No newline at end of file" applies to the line before it.
+			if (hunk) {
+				hunk.newNoNewline ||= lastSide !== "old";
+				hunk.oldNoNewline ||= lastSide !== "new";
+			}
+		} else if (hunk && (newLeft > 0 || oldLeft > 0)) {
+			const body = text.slice(1);
+
 			if (text.startsWith("+")) {
-				added.add(line++);
-				newLeft--;
-			} else if (!text.startsWith("-") && !text.startsWith("\\")) {
+				hunk.newLines.push(body);
+				current.added.add(line);
+				hunk.firstChange ||= line;
 				line++;
 				newLeft--;
+				lastSide = "new";
+			} else if (text.startsWith("-")) {
+				hunk.oldLines.push(body);
+				hunk.firstChange ||= Math.max(line, 1);
+				oldLeft--;
+				lastSide = "old";
+			} else {
+				hunk.newLines.push(body);
+				hunk.oldLines.push(body);
+				line++;
+				newLeft--;
+				oldLeft--;
+				lastSide = "both";
 			}
 		} else if (text.startsWith("+++ ")) {
 			// Tabs start a timestamp, or end a path that has spaces. Carriage returns come from CRLF diffs.
@@ -88,21 +148,79 @@ function linesByFile(diff: string) {
 				text.slice(4).replace(/[\t\r].*$/, ""),
 			).replace(/^b\//, "");
 
-			added = byFile.get(target) ?? new Set();
-			byFile.set(target, added);
+			current = byFile.get(target) ?? { added: new Set(), hunks: [] };
+			byFile.set(target, current);
+			hunk = undefined;
 		} else {
-			const hunk = /^@@ -\S+ \+(\d+)(?:,(\d+))? @@/.exec(text);
+			const header = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(text);
 
-			if (hunk) {
-				const [, start, newCount = "1"] = hunk;
+			if (header) {
+				const [, oldStart, oldCount = "1", newStart, newCount = "1"] = header;
 
-				line = Number(start);
+				line = Number(newStart);
 				newLeft = Number(newCount);
+				oldLeft = Number(oldCount);
+				hunk = {
+					firstChange: 0,
+					isNewFile: oldStart === "0" && oldLeft === 0,
+					newLines: [],
+					newNoNewline: false,
+					newStart: line,
+					oldLines: [],
+					oldNoNewline: false,
+				};
+				current.hunks.push(hunk);
 			}
 		}
 	}
 
 	return byFile;
+}
+
+/**
+ * Lists one mutant per hunk that puts back the hunk's old side, skipping hunks whose new side isn't in the file.
+ * A survivor means no test needs that hunk, or, for a hunk that only removed code, no test shows why it went.
+ */
+export function findHunkReverts(hunks: Hunk[], original: string) {
+	const fileLines = original.split("\n");
+	const mutants: Mutant[] = [];
+
+	for (const hunk of hunks) {
+		const { newLines, oldLines } = hunk;
+		// An empty new side follows line newStart, so it starts at that index counting from 0.
+		const index = newLines.length ? hunk.newStart - 1 : hunk.newStart;
+
+		if (
+			hunk.isNewFile ||
+			index > fileLines.length ||
+			fileLines.slice(index, index + newLines.length).join("\n") !==
+				newLines.join("\n")
+		) {
+			continue;
+		}
+
+		const withNewline = (lines: string[], noNewline: boolean) =>
+			lines.length ? lines.join("\n") + (noNewline ? "" : "\n") : "";
+		const start = fileLines
+			.slice(0, index)
+			.reduce((offset, text) => offset + text.length + 1, 0);
+		const from = withNewline(newLines, hunk.newNoNewline);
+		const to = withNewline(oldLines, hunk.oldNoNewline);
+
+		if (from !== to) {
+			mutants.push({
+				end: start + from.length,
+				from,
+				kind: "revert-hunk",
+				likelyTypeOnly: false,
+				line: hunk.firstChange,
+				start,
+				to,
+			});
+		}
+	}
+
+	return mutants;
 }
 
 /**
@@ -315,13 +433,13 @@ export function parseLines(value: string) {
 	);
 }
 
-function changedLines(args: Args, file: string) {
+function changes(args: Args, file: string): FileDiff | undefined {
 	if (args.lines !== undefined) {
-		return parseLines(args.lines);
+		return { added: parseLines(args.lines), hunks: [] };
 	}
 
 	if (args.diff !== undefined) {
-		return addedLines(readFileSync(args.diff, "utf8"), repoPath(file));
+		return fileDiff(readFileSync(args.diff, "utf8"), repoPath(file));
 	}
 
 	if (args.base !== undefined) {
@@ -341,7 +459,9 @@ function changedLines(args: Args, file: string) {
 			{ encoding: "utf8", maxBuffer: Infinity },
 		);
 
-		return linesByFile(diff).get(repoPath(file)) ?? new Set<number>();
+		return (
+			parseDiff(diff).get(repoPath(file)) ?? { added: new Set(), hunks: [] }
+		);
 	}
 
 	return undefined;
@@ -479,28 +599,34 @@ async function main() {
 	}
 
 	let bytes: Buffer;
-	let lines: Set<number> | undefined;
+	let changed: FileDiff | undefined;
 
 	try {
 		// Only read once holding the lock, because a run already going may have a mutant in the file.
 		bytes = readFileSync(file);
 		writeFileSync(lock, bytes);
 		closeSync(lock);
-		lines = changedLines(args, file);
+		changed = changes(args, file);
 	} catch (error) {
 		console.error(String(error));
 		return 2;
 	}
 
-	if (lines?.size === 0) {
+	const original = bytes.toString();
+	const reverts = findHunkReverts(changed?.hunks ?? [], original);
+
+	if (changed?.added.size === 0 && reverts.length === 0) {
 		console.error(
 			`--base, --diff, or --lines selected nothing in ${file}. Check the path and the selection.`,
 		);
 		return 2;
 	}
 
-	const original = bytes.toString();
-	const mutants = findMutants(ts, file, original, lines);
+	// Reverts go first: there's one per hunk, and each one tests a whole change.
+	const mutants = [
+		...reverts,
+		...findMutants(ts, file, original, changed?.added),
+	];
 
 	if (mutants.length === 0) {
 		writeReport(args.out, {
