@@ -44,6 +44,7 @@ Pick from the `design.md` list in the index by the kind of change:
 - **New rule:** whether it belongs, its scope, overlap with other rules, type information, options, and preset placement.
 - **Change to an established rule:** semver impact, sibling rules that need the same change, and whether the change serves the issue.
   Skip the rest of the `design.md` list, but find where the changed behavior came from: run `git log -L` or `git blame` on the base version of the lines the PR changes or removes, read the PR or issue that added them, and record what you found in Coverage.
+  Blame only finds the last change to each line, so also search the repo's issues and PRs for the behavior, such as with `gh api -X GET search/issues -f q='repo:<owner>/<repo> <rule name> <key terms>'`, since the decision may live in an older discussion.
   If the old behavior was deliberate, the PR may be fixing the wrong place or going the wrong direction, so raise that as a blocking question unless the PR or its issue already settles it with a maintainer.
   If the PR changes other code in the repo just so it passes the rule, users will have to make the same edits, so treat that as a breaking change that needs a reason from that history or a maintainer, not just the PR's own intent.
 
