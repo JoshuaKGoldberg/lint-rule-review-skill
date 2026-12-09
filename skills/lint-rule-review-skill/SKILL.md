@@ -3,7 +3,7 @@ name: lint-rule-review-skill
 description: Review a custom lint rule the way an experienced ESLint, typescript-eslint, and Flint maintainer would, proving bugs by mutating the rule and running adversarial test cases. Use this whenever the user asks to review, audit, critique, or sanity-check a lint rule, a rule's fixer, its tests, or its docs, or a PR or branch that adds or changes one, even if they only say "take a look at this rule" or give a PR number in a linter or plugin repo. Don't use it for configuring lint rules in a project or fixing lint errors in application code.
 ---
 
-# ESLint Rule Review Skill
+# Lint Rule Review Skill
 
 Review a lint rule the way a maintainer with thousands of past review comments would.
 That maintainer's defining habit is empirical: they don't just read a rule, they try to break it.
@@ -32,8 +32,10 @@ Repo conventions beat this skill's references.
 The references come from several projects, so if a pattern contradicts what the repo clearly does, follow the repo.
 
 The references are large, so don't read them end to end.
-Start from [references/index.md](references/index.md), which lists every pattern, and pull only the sections that fit this change.
-Also read [references/extra-checks.md](references/extra-checks.md), which is short and covers tool pitfalls, typescript-eslint CI variants, and checks for fixers, import rules, and Flint.
+Start from [references/index.md](references/index.md), which lists every pattern: skim every title, and read the sections that fit this change.
+Also read [references/extra-checks.md](references/extra-checks.md), which is short and covers tool pitfalls, running rules over real code, typescript-eslint CI variants, and checks for rule logic, fixers and suggestions, import rules, and Flint.
+
+If the PR changes several rules, set up the CI matrix once, take each rule through mutation, head-vs-base cases, and adversarial cases, then do the rest of step 4 once for the whole PR: the real-code run, the cross-rule pass, big suggestions, the CI-variant runs, and cleanup.
 
 ## 2. Check the rule's design
 
@@ -41,7 +43,9 @@ Pick from the `design.md` list in the index by the kind of change:
 
 - **New rule:** whether it belongs, its scope, overlap with other rules, type information, options, and preset placement.
 - **Change to an established rule:** semver impact, sibling rules that need the same change, and whether the change serves the issue.
-  Skip the rest.
+  Skip the rest of the `design.md` list, but find where the changed behavior came from: run `git log -L` or `git blame` on the base version of the lines the PR changes or removes, read the PR or issue that added them, and record what you found in Coverage.
+  If the old behavior was deliberate, the PR may be fixing the wrong place or going the wrong direction, so raise that as a blocking question unless the PR or its issue already settles it with a maintainer.
+  If the PR changes other code in the repo just so it passes the rule, users will have to make the same edits, so treat that as a breaking change that needs a reason from that history or a maintainer, not just the PR's own intent.
 
 If the PR is rough, such as having no tests yet or a design that needs rethinking, stop at a high-level review and say so, and skip mutation, which can't tell you anything without tests.
 Still try the rule on a few cases, since a real bug is worth reporting at any stage.
@@ -118,6 +122,7 @@ For any rule, assume that a change to `skip`, `only`, or `dependencyConstraints`
 **Mutate the conditions.** Run the bundled script from the repo root.
 It needs Node 22.18 or newer, which may differ from the version the repo pins.
 Each mutant is one test run, so run it in the background.
+To stop a run, kill its process by ID, never by name with `pkill`, which also kills other test runs on the machine, such as other reviews.
 It edits the rule in place, so anything else you run in the meantime has to use a copy of the rule saved under a temporary name:
 
 ```bash
@@ -125,8 +130,10 @@ node <skill-dir>/scripts/mutate-conditions.ts --file <rule> --test "<test comman
 ```
 
 `--base` limits mutants to lines the PR changed, and `--diff <file>` does the same from a diff.
+With either, the script also reverts each hunk of the rule's diff on its own.
 Omit both to mutate a whole new rule.
-Mutants run in source order up to `--max`, 60 by default, so raise it if the summary shows any not tested.
+Mutants run up to `--max`, 60 by default, hunk reverts first and then the rest in source order, so raise it if the summary shows any not tested.
+A surviving `revert-hunk` means no test needs that change, or, for a hunk that only removed code, that no test shows why it went, so run a case for it through the head-vs-base comparison below.
 If the tests run from a package folder, run the script from there. `--out <file>` saves the full results, and a short list of survivors always prints last.
 It first checks that the tests fail when the rule throws, and stops if they don't, because then they aren't exercising the rule.
 The script restores the file when it finishes or is stopped.
@@ -139,7 +146,7 @@ Delete the condition and think about what input would need it.
 If you can't construct one, recommend deleting the code.
 If you can, add it to the next step.
 Survivors marked `likelyTypeOnly` are bare null-check exits that often exist only for the compiler, so look at them last, but check that the branch isn't simply untested.
-If the test runner type-checks, a mutant can also "fail" just because it doesn't compile, so use a transpile-only command where you can.
+If the test runner type-checks, a mutant can also "fail" just because it doesn't compile or run, such as a revert that restores a call to a helper another hunk removed, so don't read that as the change being tested, and use a transpile-only command where you can.
 
 The script only covers common mutations.
 Also try by hand anything it can't reach that the PR depends on, such as swapping an argument for a similar variable already in scope.
@@ -147,6 +154,7 @@ Also try by hand anything it can't reach that the PR depends on, such as swappin
 **Compare head and base.** For a change to an existing rule, this is the most important check.
 A regression in code that used to work matters far more than a gap that was already there, and you can't tell them apart without running both versions.
 Save the base version beside the rule, for example with `git show <base>:./<rule> > <rule-dir>/<name>.base-tmp.ts`, or by reverse-applying the diff.
+If the PR also changes utilities the rule uses, a single base file would import head's versions, so save a copy of base's whole source folder beside `src` and import the base rule from there.
 Then copy [assets/compare-rule.test.ts](assets/compare-rule.test.ts) beside the rule's tests and adjust its marked lines.
 It sorts each case by comparing report counts, and it also records messages, ranges, fix output, suggestions, crashes, and compile errors in each fixture.
 Read `CHANGED OUTPUT` results yourself, because a changed message or fix may be the bug, and ignore any case with `fixtureErrors` until its fixture compiles.
@@ -157,10 +165,24 @@ Without it, the case is judged on head alone.
 For a new rule, import it as both `head` and `base`, so that the harness reports `ok` or `WRONG` instead of comparing versions.
 If the harness doesn't fit the plugin, use a temporary test file in the repo's own test harness instead.
 
-**Write adversarial cases.** Pick the categories from [references/test-cases.md](references/test-cases.md) that fit the syntax and types this rule touches, and write literal cases.
+For a change to an existing rule's logic or fixer, also run both versions over real code, because hand-written cases only find what you thought of.
+Use the repo itself plus one or two outside projects that use the syntax the rule matches and don't already enable the rule, with their dependencies installed if the rule needs type information, because code that already passes a rule at base can show new reports but never lost ones.
+Run each rule with its default options, plus any options the changed code needs in order to run, and set it up as "Running both versions over real code" in [references/extra-checks.md](references/extra-checks.md) describes.
+Start it only once no mutation run is active, because mutation edits the rule in place.
+Record where base and head differ, group the differences by rule and message, reduce one of each group to a literal case, and sort it as intended or a regression.
+For a new rule, run it over the same code and read what it reports.
+
+**Write adversarial cases.** For each behavior the PR adds or changes, go through the category list in [references/test-cases.md](references/test-cases.md), the index titles for `bugs.md` and `fixes.md`, and the "Rule logic", "Any fixer or suggestion" (plus "Adding a fixer to an existing rule" when the PR adds one), and "Import and export rules" sections of [references/extra-checks.md](references/extra-checks.md).
+Write at least one literal case for each one that applies, or say why no case is possible.
+For each new helper, also grep `util` and sibling rules for the same logic, as step 3's reuse question and simplification.md's "Move shared logic into one utility" ask, and run each copy's cases against the other, since either one can be the wrong copy.
+Picking selectively is how a category that clearly matches gets skipped.
+If a change sends inputs into a different existing branch, run the categories that fit that branch on the inputs it now gets, such as every contextual-type position for a branch that reads the contextual type.
+Record this in the review's Coverage section, one line per behavior.
+Also name every bullet in those `extra-checks.md` sections in Coverage once, with the case you ran or a few words on why it doesn't apply, because those are the checks that get skipped.
 Decide the correct behavior before running each case, because it stops you rationalizing whatever comes back.
 Print message data as well as report counts, since a wrong type name in a message is a bug too.
 Pair a case in new syntax with a control in old syntax, such as a symbol key with the same case using a string key.
+Also run each claim the docs or comments make about TypeScript, JavaScript, or the rule, and check that any list or table of forms includes every form the rule reports.
 Look for:
 
 - Crashes
@@ -171,6 +193,20 @@ Look for:
 
 Keep the cases that exposed something so that they can go in the review as literal test cases.
 Literal matters: this maintainer asks for hand-written cases and pushes back on `.map`, factories, and generated tests.
+
+**Compare copies across rules.** When a PR changes several rules, do one pass over the whole diff after reviewing each rule, because a per-rule review can't see that two rules solved the same problem differently.
+If you were asked about only some of its rules, compare just the helpers, guards, and self-contained loops or blocks they add, whether in a helper or inline, against the rest of the diff, utilities included.
+Group new helpers, guards, and repeated blocks of code by what they decide or do, such as whether a call is a known array method, whether a name is the real global, where a node ends including parentheses, reading a static property name, or skipping TypeScript wrappers such as `as`, `!`, and `satisfies`.
+Find copies by what the code checks, such as the node types it walks through, not by name, and search the whole diff for each one.
+Include existing utilities for the same thing.
+Wherever there are two or more copies, run each case that one copy handles against the others, report the ones that disagree, and recommend one shared utility where the logic is nontrivial.
+Some copies differ on purpose, such as a rule that checks for `any` and unwraps `!` but not `as`, because an `as` can turn `any` into a safe type, so report a disagreement only when a copy gives a wrong result for its own rule, or, for a utility, for any caller.
+If you post a bug in which a copy gives a wrong result for its own rule, or for a utility, for any caller, put the shared-utility suggestion in the first such bug's comment, in step 5's Order, and say "see <file:line>" in the others.
+Build it on the copy or existing utility whose answers are right for every rule that would call it, or, if none is, on the one closest to that, naming the fix it needs for each case it gets wrong, and leave out any copy that is right for its own rule but differs on purpose, as in the `any` example, so another caller can't use its answer.
+Say adopting it is optional as long as the bug is fixed, unless it's the smallest fix, leave the comment's blocking status to step 5, and leave that group out of the `[Refactor]` comment.
+If that bug isn't posted, because it's in a rule the PR doesn't touch or you weren't asked about, or step 5's cap on non-blocking comments cut it, which it can't for a bug step 5 protects, keep the group in the `[Refactor]` comment, name the case the wrong copy gets wrong, and build the suggested helper on a copy that gets it right, or say the existing utility needs that fix first.
+Put every other group of two or more nontrivial copies, such as a loop over several node types, that agree, or that differ only where either copy's answer would be right for every caller, leaving out any copy that is right for its own rule but differs on purpose, in one non-blocking `[Refactor]` comment that lists each group and its files and suggests a shared helper, or the existing utility where one already does it, or in a `[Followup]` for a large PR.
+That comment competes for the cap like any other non-blocking comment, and if the cap cuts it, keep a one-sentence followup mention of the groups, their files, and any case a copy gets wrong in the review body.
 
 **Prove big suggestions.** If you think a redesign would remove several bugs, prototype it and run the existing tests. "267 of 268 tests pass, and here's why the other fails" is far more useful than a hunch.
 
@@ -190,6 +226,9 @@ Before writing anything, go through each finding:
 - **Order:** regressions come first, then bugs in new code, then existing bugs the PR touches.
 - **One root cause:** if a redesign would fix several bugs, make that one comment and list the cases in it.
   Keep a separate comment only where a bug needs its own fix either way, such as a regression.
+- **Repo tooling:** if a bug comes from code or tooling in this repo that the PR doesn't touch, and that code goes against its own evident intent, such as the repo's `RuleTester` dropping a case's `skip`, add a non-blocking note in the bug's comment suggesting a fix there in a followup issue or PR.
+  Skip the note when other callers may rely on that behavior or the PR uses that code outside its contract.
+  The Existing code bullet below doesn't rule this out, since the note goes in a comment you're already posting.
 - **Contested positions:** treat these as non-blocking questions: `in` checks on nodes, `esquery` use, option schema shape, and `import ts` style.
   Other maintainers have reasonably disagreed on them.
 - **Widen or defer:** if a gap is the same concept as the rule and real users would hit it, ask for it in this PR.
@@ -240,10 +279,19 @@ Use this structure:
 
 Evidence: <What you ran and what happened, or "not reproduced">
 
+## Coverage
+
+<One line per behavior the PR adds or changes: each category that applies, and the case you ran for it or why no case is possible>
+
+<For a change to an established rule, where the changed behavior came from>
+
+<Each bullet of the extra-checks.md sections step 4 names, with the case you ran or why it doesn't apply>
+
 ## Not checked
 
 <Anything you couldn't run or verify, and why>
 ````
 
 Mark each comment `blocking` or `non-blocking`, ordered blocking first. "Evidence" is for the user and wouldn't be posted, so be plain there about how strong each finding is.
+Coverage is also for the user and wouldn't be posted.
 Finish by giving the user the verdict, the blocking findings, and the file path.
