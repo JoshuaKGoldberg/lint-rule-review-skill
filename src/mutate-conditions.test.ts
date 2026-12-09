@@ -18,8 +18,9 @@ import * as ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
-	addedLines,
 	backupPath,
+	fileDiff,
+	findHunkReverts,
 	findMutants,
 	parseArgs,
 	parseLines,
@@ -70,7 +71,7 @@ describe(parseLines, () => {
 	);
 });
 
-describe(addedLines, () => {
+describe("fileDiff added lines", () => {
 	const diff = `diff --git a/src/a.ts b/src/a.ts
 --- a/src/a.ts
 +++ b/src/a.ts
@@ -89,16 +90,16 @@ diff --git a/src/b.ts b/src/b.ts
 `;
 
 	it("returns only added lines from the requested file", () => {
-		expect([...addedLines(diff, "src/a.ts")]).toEqual([2, 3]);
+		expect([...fileDiff(diff, "src/a.ts").added]).toEqual([2, 3]);
 	});
 
 	it("matches a file path relative to a package folder", () => {
-		expect([...addedLines(diff, "packages/x/src/b.ts")]).toEqual([9]);
-		expect([...addedLines(diff, "b.ts")]).toEqual([9]);
+		expect([...fileDiff(diff, "packages/x/src/b.ts").added]).toEqual([9]);
+		expect([...fileDiff(diff, "b.ts").added]).toEqual([9]);
 	});
 
 	it("does not match a file that only shares a name suffix", () => {
-		expect([...addedLines(diff, "ab.ts")]).toEqual([]);
+		expect([...fileDiff(diff, "ab.ts").added]).toEqual([]);
 	});
 
 	it("prefers an exact path over another package's same path", () => {
@@ -114,39 +115,118 @@ diff --git a/src/b.ts b/src/b.ts
 +B
 `;
 
-		expect([...addedLines(packages, "packages/a/src/r.ts")]).toEqual([1]);
+		expect([...fileDiff(packages, "packages/a/src/r.ts").added]).toEqual([1]);
 	});
 
 	it("reads headers with tabs and CRLF line endings", () => {
 		const header = "--- old.ts\t2026-01-01\n+++ new.ts\t2026-01-02\n";
 
-		expect([...addedLines(`${header}@@ -1 +1 @@\n-a\n+b\n`, "new.ts")]).toEqual(
-			[1],
-		);
 		expect([
-			...addedLines("+++ b/a.ts\r\n@@ -1 +1 @@\r\n-a\r\n+b\r\n", "a.ts"),
+			...fileDiff(`${header}@@ -1 +1 @@\n-a\n+b\n`, "new.ts").added,
+		]).toEqual([1]);
+		expect([
+			...fileDiff("+++ b/a.ts\r\n@@ -1 +1 @@\r\n-a\r\n+b\r\n", "a.ts").added,
 		]).toEqual([1]);
 	});
 
 	it("reads paths git has quoted", () => {
 		const quoted = '+++ "b/src/caf\\303\\251.ts"\n@@ -1 +1 @@\n-a\n+b\n';
 
-		expect([...addedLines(quoted, "src/café.ts")]).toEqual([1]);
+		expect([...fileDiff(quoted, "src/café.ts").added]).toEqual([1]);
 		expect([
-			...addedLines('+++ "b/a\\"b.ts"\n@@ -1 +1 @@\n-a\n+b\n', 'a"b.ts'),
+			...fileDiff('+++ "b/a\\"b.ts"\n@@ -1 +1 @@\n-a\n+b\n', 'a"b.ts').added,
 		]).toEqual([1]);
 	});
 
 	it("skips the no-newline marker in the middle of a hunk", () => {
 		const marker = "+++ b/a.ts\n@@ -1 +1,2 @@\n-a\n\\ No newline\n+b\n+c\n";
 
-		expect([...addedLines(marker, "a.ts")]).toEqual([1, 2]);
+		expect([...fileDiff(marker, "a.ts").added]).toEqual([1, 2]);
 	});
 
 	it("does not read an added line as a file header", () => {
 		const added = "+++ b/a.ts\n@@ -0,0 +1,2 @@\n+++ x;\n+y;\n";
 
-		expect([...addedLines(added, "a.ts")]).toEqual([1, 2]);
+		expect([...fileDiff(added, "a.ts").added]).toEqual([1, 2]);
+	});
+});
+
+describe(findHunkReverts, () => {
+	const original = "one\nTWO\nthree\nfour\n";
+	const reverts = (diff: string, text = original) =>
+		findHunkReverts(fileDiff(diff, "a.ts").hunks, text).map(
+			({ from, kind, line, to }) => ({ from, kind, line, to }),
+		);
+
+	it("puts back the old side of each hunk", () => {
+		const diff =
+			"+++ b/a.ts\n@@ -1,3 +1,4 @@\n one\n-two\n+TWO\n+three\n four\n";
+
+		expect(reverts(diff)).toEqual([
+			{
+				from: "one\nTWO\nthree\nfour\n",
+				kind: "revert-hunk",
+				line: 2,
+				to: "one\ntwo\nfour\n",
+			},
+		]);
+	});
+
+	it("makes one mutant per hunk", () => {
+		const diff =
+			"+++ b/a.ts\n@@ -2 +2 @@\n-two\n+TWO\n@@ -4,0 +4,1 @@\n+four\n";
+		const mutants = findHunkReverts(fileDiff(diff, "a.ts").hunks, original);
+
+		expect(mutants.map(({ line, to }) => [line, to])).toEqual([
+			[2, "two\n"],
+			[4, ""],
+		]);
+		expect(mutants.map(({ end, start }) => original.slice(start, end))).toEqual(
+			["TWO\n", "four\n"],
+		);
+	});
+
+	it("restores lines a hunk only removed", () => {
+		const diff = "+++ b/a.ts\n@@ -2,2 +1,0 @@\n-gone\n-also gone\n";
+		const [mutant] = findHunkReverts(fileDiff(diff, "a.ts").hunks, original);
+
+		expect(mutant).toMatchObject({ line: 1, to: "gone\nalso gone\n" });
+		expect(mutant.start).toBe(4);
+		expect(mutant.end).toBe(4);
+	});
+
+	it("restores lines removed from the start of the file", () => {
+		const diff = "+++ b/a.ts\n@@ -1 +0,0 @@\n-zero\n";
+		const [mutant] = findHunkReverts(fileDiff(diff, "a.ts").hunks, original);
+
+		expect(mutant).toMatchObject({ end: 0, line: 1, start: 0, to: "zero\n" });
+	});
+
+	it("reverts lines inserted at the start of an existing file", () => {
+		const diff = "+++ b/a.ts\n@@ -0,0 +1 @@\n+one\n";
+
+		expect(reverts(diff)).toEqual([
+			{ from: "one\n", kind: "revert-hunk", line: 1, to: "" },
+		]);
+	});
+
+	it("skips a hunk that doesn't match the file", () => {
+		expect(reverts("+++ b/a.ts\n@@ -2 +2 @@\n-x\n+y\n")).toEqual([]);
+	});
+
+	it("skips a new file, since reverting it would delete everything", () => {
+		expect(
+			reverts("+++ b/a.ts\n@@ -0,0 +1,4 @@\n+one\n+TWO\n+three\n+four\n"),
+		).toEqual([]);
+	});
+
+	it("keeps each side's missing newline at the end of the file", () => {
+		const diff =
+			"+++ b/a.ts\n@@ -1,2 +1,2 @@\n one\n-two\n\\ No newline at end of file\n+TWO\n";
+
+		expect(reverts(diff, "one\nTWO\n")).toEqual([
+			{ from: "one\nTWO\n", kind: "revert-hunk", line: 2, to: "one\ntwo" },
+		]);
 	});
 });
 
@@ -534,6 +614,42 @@ assert.equal(check(0), "other");
 		expect(reportOf(result).tested).toBe(2);
 	});
 
+	it("reverts each hunk with --diff, before the other mutants", () => {
+		writeFileSync(
+			path.join(directory, "pr.diff"),
+			'+++ b/rule.mjs\n@@ -2 +2 @@\n-\tif (value === 1) return "uno";\n+\tif (value === 1) return "one";\n@@ -3 +3 @@\n-\treturn value > 2 ? "mid" : "other";\n+\treturn value > 2 && value < 9 ? "mid" : "other";\n',
+		);
+
+		const result = run("--test", "node check.mjs", "--diff", "pr.diff");
+
+		expect(result.stderr).toMatch(/\[1\/\d+\] fail rule\.mjs:2 revert-hunk/);
+		expect(reportOf(result).survivors).toEqual([
+			expect.objectContaining({
+				kind: "revert-hunk",
+				line: 3,
+				to: '\treturn value > 2 ? "mid" : "other";\n',
+			}),
+			expect.objectContaining({ kind: "drop-right-operand", line: 3 }),
+		]);
+		expect(readRule()).toBe(rule);
+	});
+
+	it("runs a hunk that only removed lines, though nothing was added", () => {
+		writeFileSync(
+			path.join(directory, "pr.diff"),
+			"+++ b/rule.mjs\n@@ -2,1 +1,0 @@\n-\tvalue = Number(value);\n",
+		);
+
+		const report = reportOf(
+			run("--test", "node check.mjs", "--diff", "pr.diff"),
+		);
+
+		expect(report.tested).toBe(1);
+		expect(report.survivors).toEqual([
+			expect.objectContaining({ kind: "revert-hunk", line: 1 }),
+		]);
+	});
+
 	it("refuses a selection that matches nothing", () => {
 		writeFileSync(path.join(directory, "pr.diff"), "");
 
@@ -881,7 +997,9 @@ assert.equal(check(0), "other");
 
 		const report = reportOf(run("--test", "node rule.mjs", "--base", "base"));
 
-		expect(report.survivors.map(({ line }) => line)).toEqual([2, 2]);
+		expect(
+			report.survivors.map(({ kind, line }) => `${kind}:${String(line)}`),
+		).toEqual(["revert-hunk:2", "ternary-always:2", "ternary-never:2"]);
 	});
 
 	it("does not take --base lines from another file with the same ending", () => {
@@ -926,7 +1044,8 @@ assert.equal(check(0), "other");
 			{ cwd: nested, encoding: "utf8" },
 		);
 
-		expect(reportOf(result).tested).toBe(2);
+		// Reverting the hunk that adds `b`, plus both ternary mutants.
+		expect(reportOf(result).tested).toBe(3);
 	});
 
 	it("limits --base to changed lines of a renamed file", () => {
@@ -954,7 +1073,9 @@ assert.equal(check(0), "other");
 
 		const report = reportOf(run("--test", "node rule.mjs", "--base", "base"));
 
-		expect(report.survivors.map(({ line }) => line)).toEqual([22, 22]);
+		expect(
+			report.survivors.map(({ kind, line }) => `${kind}:${String(line)}`),
+		).toEqual(["revert-hunk:22", "ternary-always:22", "ternary-never:22"]);
 	});
 
 	it("kills everything the test command started on timeout", async () => {
