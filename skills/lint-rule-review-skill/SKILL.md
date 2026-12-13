@@ -162,6 +162,8 @@ Save the base version beside the rule, for example with `git show <base>:./<rule
 If the PR also changes utilities the rule uses, a single base file would import head's versions, so save a copy of base's whole source folder beside `src` and import the base rule from there.
 Then copy [assets/compare-rule.test.ts](assets/compare-rule.test.ts) beside the rule's tests and adjust its marked lines.
 It sorts each case by comparing report counts, and it also records messages, ranges, fix output, suggestions, crashes, and compile errors in each fixture.
+It also compiles head's fix and suggestion output, and when an output has an error its input doesn't, it adds `OUTPUT ADDS ERRORS` to the case's `kind` and lists the errors under `outputErrors`.
+Treat each as output that doesn't parse or type-check, as step 5 defines it, rather than judging it by what the output does at runtime.
 Read `CHANGED OUTPUT` results yourself, because a changed message or fix may be the bug, and ignore any case with `fixtureErrors` until its fixture compiles, unless its only `fixtureErrors` are a missing module, export, or declaration, or ones the rule exists to report, such as a duplicate declaration for `no-redeclare`.
 For a rule that uses type information, first declare what's missing with the type the case intends and rerun, and if the result changes, use the declared version as the case.
 Step 5 counts these as input that compiles.

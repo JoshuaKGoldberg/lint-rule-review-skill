@@ -142,6 +142,27 @@ function classify(testCase: Case, baseResult: any, headResult: any) {
   return headRight ? 'ok' : 'EXISTING BUG';
 }
 
+// Errors in head's fix or suggestion output that its input doesn't have, matched by message, not position.
+// A syntax error comes back as a FATAL report, so output that doesn't parse counts too.
+function outputErrors(testCase: Case, headResult: any, inputErrors: string[]) {
+  const outputs = [
+    ...(headResult.fixedOutput === undefined ? [] : [{ code: headResult.fixedOutput, output: 'fix' }]),
+    ...(headResult.suggestions ?? []).map((suggestion: any) => ({ code: suggestion.output, output: suggestion.desc })),
+  ];
+  const message = (report: string) => report.replace(/^\S+ /, '');
+  return outputs
+    .map(({ code, output }) => {
+      const remaining = inputErrors.map(message);
+      const errors = run('diagnostics', { ...testCase, code }).reports.map(message).filter(error => {
+        const index = remaining.indexOf(error);
+        if (index !== -1) remaining.splice(index, 1);
+        return index === -1;
+      });
+      return { errors, output };
+    })
+    .filter(({ errors }) => errors.length);
+}
+
 it('compares head and base', () => {
   writeFileSync(output, '');
   let baseCrashes = 0;
@@ -150,6 +171,8 @@ it('compares head and base', () => {
     if (baseResult.crashed) baseCrashes++;
     const headResult = run('head', testCase);
     const fixtureErrors = run('diagnostics', testCase).reports;
+    const addedErrors = outputErrors(testCase, headResult, fixtureErrors);
+    const kind = classify(testCase, baseResult, headResult);
     appendFileSync(
       output,
       `${JSON.stringify({
@@ -159,7 +182,8 @@ it('compares head and base', () => {
         fixtureErrors,
         head: headResult,
         id: testCase.id,
-        kind: classify(testCase, baseResult, headResult),
+        kind: addedErrors.length ? `${kind} + OUTPUT ADDS ERRORS` : kind,
+        outputErrors: addedErrors,
       })}\n`,
     );
   }
