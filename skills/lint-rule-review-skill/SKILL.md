@@ -45,6 +45,7 @@ Pick from the `design.md` list in the index by the kind of change:
 - **New rule:** whether it belongs, its scope, overlap with other rules, type information, options, and preset placement.
 - **Change to an established rule:** semver impact, sibling rules that need the same change, and whether the change serves the issue.
   Skip the rest of the `design.md` list, but find where the changed behavior came from: run `git log -L` or `git blame` on the base version of the lines the PR changes or removes, read the PR or issue that added them, and record what you found in Coverage.
+  Blame only finds the last change to each line, so also search the repo's issues and PRs for the behavior, such as with `gh api -X GET search/issues -f q='repo:<owner>/<repo> <rule name> <key terms>'`, since the decision may live in an older discussion.
   If the old behavior was deliberate, the PR may be fixing the wrong place or going the wrong direction, so raise that as a blocking question unless the PR or its issue already settles it with a maintainer.
   If the PR changes other code in the repo just so it passes the rule, users will have to make the same edits, so treat that as a breaking change that needs a reason from that history or a maintainer, not just the PR's own intent.
 
@@ -161,6 +162,8 @@ Save the base version beside the rule, for example with `git show <base>:./<rule
 If the PR also changes utilities the rule uses, a single base file would import head's versions, so save a copy of base's whole source folder beside `src` and import the base rule from there.
 Then copy [assets/compare-rule.test.ts](assets/compare-rule.test.ts) beside the rule's tests and adjust its marked lines.
 It sorts each case by comparing report counts, and it also records messages, ranges, fix output, suggestions, crashes, and compile errors in each fixture.
+It also compiles head's fix and suggestion output, and when an output has an error its input doesn't, it adds `OUTPUT ADDS ERRORS` to the case's `kind` and lists the errors under `outputErrors`.
+Treat each as output that doesn't parse or type-check, as step 5 defines it, rather than judging it by what the output does at runtime.
 Read `CHANGED OUTPUT` results yourself, because a changed message or fix may be the bug, and ignore any case with `fixtureErrors` until its fixture compiles, unless its only `fixtureErrors` are a missing module, export, or declaration, or ones the rule exists to report, such as a duplicate declaration for `no-redeclare`.
 For a rule that uses type information, first declare what's missing with the type the case intends and rerun, and if the result changes, use the declared version as the case.
 Step 5 counts these as input that compiles.
