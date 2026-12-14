@@ -164,6 +164,19 @@ Then copy [assets/compare-rule.test.ts](assets/compare-rule.test.ts) beside the 
 It sorts each case by comparing report counts, and it also records messages, ranges, fix output, suggestions, crashes, and compile errors in each fixture.
 It also compiles head's fix and suggestion output, and when an output has an error its input doesn't, it adds `OUTPUT ADDS ERRORS` to the case's `kind` and lists the errors under `outputErrors`.
 Treat each as output that doesn't parse or type-check, as step 5 defines it, rather than judging it by what the output does at runtime.
+A rewritten condition that loses narrowing only fails when later code relies on it, so the harness also reruns each case in a second form.
+It does this for each expression statement that is a comparison, logical, unary, member, or call expression, and for each `if` with empty branches, trying up to 20 forms whose fix or suggestion rewrites the form's own condition, out of at most 100.
+Each is turned into an `if`/`else` that reads, in one branch only, every variable and dotted path the condition mentions as a value that must not be null or undefined, and then compiles head's fix and suggestion output in that form.
+Those results appear in `outputErrors` with `condition` and `readsWhen` saying which statement the form was made from and which branch read, `code` and `outputCode` holding the form and what the fix or suggestion made of it, and `inBase` saying whether base's output has the same errors.
+An `inBase` error is still a finding when the PR touches that shape or claims to make it safe, and otherwise it's an existing bug.
+Treat one as a real finding when the output narrows less than the input, such as `foo?.bar === null` leaving `foo` possibly `undefined` in the else branch.
+Don't excuse a fix or suggestion because the rule is meant to rewrite the check, because narrowing is what the rewrite has to keep.
+Only errors from the reads count, plus any parse error in the output, and a read that is only nullable in the output shows when it wasn't before, so it only checks null and undefined narrowing.
+For `typeof`, `instanceof`, discriminant, or type predicate narrowing, and for any condition that isn't one of those statements, such as a ternary, a loop test, a `return`, an arrow function's body, or a `const` that holds the condition, write the cases with the reads yourself.
+A form counts only when the fix or suggestion rewrites its own condition, so a rewrite of an enclosing condition or of an earlier `if (...) return;` isn't detected, and later code that reads the value with `?.` or a truthiness check in such a case needs to be written by hand with `.` reads.
+A form can also be reported where the bare statement isn't, for a rule that only checks conditions, so such a result describes the `if` shape and not the case as written.
+Forms it couldn't try, and forms where head crashed, appear under `conditionFormSkipped` and `conditionFormCrashes`, and a crash that base doesn't have adds `CRASH IN CONDITION FORM` to `kind`.
+For a new rule `inBase` is left out.
 Read `CHANGED OUTPUT` results yourself, because a changed message or fix may be the bug, and ignore any case with `fixtureErrors` until its fixture compiles, unless its only `fixtureErrors` are a missing module, export, or declaration, or ones the rule exists to report, such as a duplicate declaration for `no-redeclare`.
 For a rule that uses type information, first declare what's missing with the type the case intends and rerun, and if the result changes, use the declared version as the case.
 Step 5 counts these as input that compiles.
