@@ -103,6 +103,11 @@ function run(rule: string, testCase: Case) {
     );
     return {
       crashed: false,
+      // The exact spans that fixes and suggestions edit, in the case's code.
+      editRanges: messages.flatMap(message => [
+        ...(message.fix ? [message.fix.range] : []),
+        ...(message.suggestions ?? []).map(({ fix }) => fix.range),
+      ]),
       // Parse errors, and notices such as no config matching the file, which mean the rule never ran.
       fatal: messages.some(message => message.ruleId === null),
       fixedOutput: fixed.fixed ? fixed.output : undefined,
@@ -143,7 +148,9 @@ function classify(testCase: Case, baseResult: any, headResult: any) {
   if (headRight && !baseRight) return 'FIXED BY PR';
   if (!headRight && baseRight) return 'REGRESSION';
   // Read these, because a changed message or a different wrong count may be the PR's own bug.
-  if (JSON.stringify(baseResult) !== JSON.stringify(headResult)) return 'CHANGED OUTPUT';
+  // Where a fix edits doesn't make the output different, so it stays out of the comparison.
+  const comparable = (result: any) => JSON.stringify({ ...result, editRanges: undefined });
+  if (comparable(baseResult) !== comparable(headResult)) return 'CHANGED OUTPUT';
   return headRight ? 'ok' : 'EXISTING BUG';
 }
 
@@ -171,7 +178,7 @@ function onlyReads(code: string, reports: string[]) {
 // A narrowing read names the type it found, and narrowing the type further isn't an added error, so compare them without it.
 const message = (report: string, inForm = false) => {
   const text = report.replace(/^\S+ (L\d+ )?/, '');
-  return inForm ? text.replace(/^Type '.*' does not satisfy the expected type '\{\}'\./, 'A value is nullish.') : text;
+  return inForm ? text.replace(/^Type '.*' does not satisfy the expected type '\{\}'\./, 'A read does not satisfy {}.') : text;
 };
 
 // Errors in head's fix or suggestion output that its input doesn't have, matched by message, not position.
@@ -198,17 +205,16 @@ function outputErrors(testCase: Case, headResult: any, inputErrors: string[], fo
 
 // Code that reads the values a condition checks, once with the condition true and once with it false.
 // A fix that rewrites a condition can lose the narrowing the original gave, but that only errors if later code relies on it.
-// So for each expression statement that is a comparison, logical, unary, member or call expression, and each `if` with
-// empty branches, make a copy that is an `if` reading every variable and dotted path the condition mentions, in one
+// So for each expression statement that is a comparison, logical, unary, member or call expression, and each `if`, make a copy that is an `if` reading every variable and dotted path the condition mentions, in one
 // branch only, so that errors in the unread branch can't hide a new one. This only checks null and undefined narrowing.
-const maxForms = 20; // Forms whose condition a fix or suggestion rewrites. The others cost a lint run to find out, so they stop at 5 times this.
+const maxForms = 40; // Forms that a fix or suggestion changes. The others cost one lint run to find out, so they stop at 3 times this.
 
 function conditionForms(testCase: Case) {
   let ast: any;
   try {
     ast = parser.parse(testCase.code, { jsx: /x$/.test(testCase.filename ?? ''), range: true });
   } catch {
-    return { forms: [], parseFailed: true, truncated: false };
+    return { forms: [], parseFailed: true };
   }
   // A dotted path that TypeScript narrows, such as `foo.bar` or `list[0].name`. Calls and other expressions give none.
   const pathOf = (node: any): string | undefined => {
@@ -223,7 +229,10 @@ function conditionForms(testCase: Case) {
       case 'MemberExpression': {
         const object = pathOf(node.object);
         if (object === undefined) return undefined;
-        if (!node.computed) return node.property.type === 'Identifier' ? `${object}.${node.property.name}` : undefined;
+        if (!node.computed) {
+          if (node.property.type === 'PrivateIdentifier') return `${object}.#${node.property.name}`;
+          return node.property.type === 'Identifier' ? `${object}.${node.property.name}` : undefined;
+        }
         return node.property.type === 'Literal' ? `${object}[${node.property.raw}]` : undefined;
       }
     }
@@ -253,9 +262,7 @@ function conditionForms(testCase: Case) {
     visit(root);
     return [...found];
   };
-  const isEmpty = (node: any) =>
-    node === null || node.type === 'EmptyStatement' || (node.type === 'BlockStatement' && node.body.length === 0);
-  const forms: { branch: string; code: string; condition: string; unchanged: string }[] = [];
+  const forms: { branch: string; code: string; condition: string; range: [number, number] }[] = [];
   const find = (node: any) => {
     let condition: any;
     if (
@@ -263,39 +270,56 @@ function conditionForms(testCase: Case) {
       /^(Binary|Call|Chain|Logical|Member|Unary)/.test(node.expression.type)
     ) {
       condition = node.expression;
-    } else if (node.type === 'IfStatement' && isEmpty(node.consequent) && isEmpty(node.alternate)) {
+    } else if (node.type === 'IfStatement') {
       condition = node.test;
     }
     const reads = condition ? readsOf(condition) : [];
     if (condition && reads.length) {
       const text = testCase.code.slice(condition.range[0], condition.range[1]);
+      const slice = (part: any) => testCase.code.slice(part.range[0], part.range[1]);
       // The rule under test is switched off for the reads, because a fix that tidies them would make them differ from the input's.
       const block = [`/* eslint-disable x/head, x/base */ ${readsStart}`, ...reads, readsEnd, '/* eslint-enable x/head, x/base */'].join('\n');
-      for (const [branch, then, otherwise] of [
-        ['true', block, ''],
-        ['false', '', block],
-      ]) {
-        const statement = `if (${text}) {\n${then}\n} else {\n${otherwise}\n}`;
-        forms.push({
-          branch,
-          condition: text,
-          // The form's own statement. An output that still has it all didn't rewrite this condition.
-          unchanged: statement,
-          code: testCase.code.slice(0, node.range[0]) + statement + testCase.code.slice(node.range[1]),
-        });
+      // A branch with the reads at its start. A single statement gets braces, which also stops a later `else` from binding to it.
+      const withReads = (part: any, reading: boolean) => {
+        if (part.type === 'BlockStatement') return reading ? `{\n${block}\n${slice(part).slice(1)}` : slice(part);
+        return `{\n${reading ? `${block}\n` : ''}${slice(part)}\n}`;
+      };
+      for (const branch of ['true', 'false']) {
+        const reading = branch === 'true';
+        let statement: string;
+        if (node.type === 'IfStatement') {
+          const alternate = node.alternate
+            ? ` else ${withReads(node.alternate, !reading)}`
+            : reading
+              ? ''
+              : ` else {\n${block}\n}`;
+          statement = `if (${text}) ${withReads(node.consequent, reading)}${alternate}`;
+        } else {
+          statement = `if (${text}) {\n${reading ? block : ''}\n} else {\n${reading ? '' : block}\n}`;
+        }
+        const code = testCase.code.slice(0, node.range[0]) + statement + testCase.code.slice(node.range[1]);
+        forms.push({ branch, code, condition: text, range: [condition.range[0], condition.range[1]] });
       }
     }
     children(node).forEach(find);
   };
   find(ast);
-  return { forms: forms.slice(0, maxForms * 5), parseFailed: false, truncated: forms.length > maxForms * 5 };
+  return { forms, parseFailed: false };
 }
 
-// Errors the reads in a form get when head's fix or suggestion output rewrote the condition, and the input's reads
+// Errors the reads in a form get when head's fix or suggestion output changed it, and the input's reads
 // didn't have them. `inBase` marks the ones base's output has too, so the PR left them in place.
 // It's left out for a new rule, where base is head.
-function conditionFormErrors(testCase: Case) {
-  const { forms, parseFailed, truncated } = conditionForms(testCase);
+function conditionFormErrors(testCase: Case, plainResult: any) {
+  const { forms: allForms, parseFailed } = conditionForms(testCase);
+  const edits: [number, number][] = plainResult.editRanges ?? [];
+  const covered = (range: [number, number]) => edits.some(([from, to]) => range[0] <= to && from <= range[1]);
+  // Forms for conditions that a fix or suggestion edits go first, so the limit can't be used up on other statements.
+  const forms = [...allForms.filter(({ range }) => covered(range)), ...allForms.filter(({ range }) => !covered(range))].slice(
+    0,
+    maxForms * 3,
+  );
+  const truncated = allForms.length > maxForms * 3;
   const isNewRule = head === (base as unknown);
   const skipped: string[] = [];
   const crashes: { crash: string; existing: boolean }[] = [];
@@ -303,9 +327,9 @@ function conditionFormErrors(testCase: Case) {
   let tried = 0;
   let stopped = false;
   if (parseFailed) skipped.push('the case did not parse in the harness, so no forms were made');
-  for (const { branch, code, condition, unchanged } of forms) {
+  for (const { branch, code, condition } of forms) {
     if (tried >= maxForms) {
-      skipped.push(`only ${maxForms} forms with a fix or suggestion were tried`);
+      skipped.push(`only ${maxForms} forms that a fix or suggestion changes were tried, so split the case`);
       stopped = true;
       break;
     }
@@ -314,26 +338,31 @@ function conditionFormErrors(testCase: Case) {
     if (headResult.crashed) {
       const baseResult = isNewRule ? undefined : run('base', formCase);
       crashes.push({
-        crash: `condition is ${branch}: ${headResult.error}`,
+        crash: `${condition} (condition is ${branch}): ${headResult.error}`,
         existing: Boolean(baseResult?.crashed && !baseResult.configError),
       });
       continue;
     }
     if (headResult.fatal) {
-      skipped.push(`head reported a fatal error on the form for condition ${branch}`);
+      skipped.push(`head reported a fatal error on the form for ${condition} (condition is ${branch})`);
       continue;
     }
     const outputCodes = [headResult.fixedOutput, ...headResult.suggestions.map((suggestion: any) => suggestion.output)];
-    // Only an output that rewrote the form's own condition can have lost its narrowing, and only those use up the limit.
-    if (!outputCodes.some(output => output !== undefined && !output.includes(unchanged))) continue;
+    // An output that left the form alone can't have lost its narrowing. Any change counts, even one far from the
+    // condition, because an enclosing condition or an early `return` guard can be the cause.
+    if (!outputCodes.some(output => output !== undefined && output !== code)) continue;
     tried++;
     if (outputCodes.some(output => output !== undefined && !(output.includes(readsStart) && output.includes(readsEnd)))) {
-      skipped.push(`a fix or suggestion removed the reads from the form for condition ${branch}`);
+      skipped.push(`a fix or suggestion removed the reads from the form for ${condition} (condition is ${branch})`);
     }
     const formFixtureErrors = run('diagnostics', formCase).reports;
-    const baseErrors = isNewRule ? [] : outputErrors(formCase, run('base', formCase), formFixtureErrors, code);
-    for (const error of outputErrors(formCase, headResult, formFixtureErrors, code)) {
-      if (error.outputCode.includes(unchanged)) continue;
+    const headErrors = outputErrors(formCase, headResult, formFixtureErrors, code).filter(error => error.outputCode !== code);
+    if (!headErrors.length) continue;
+    const baseResult = isNewRule ? undefined : run('base', formCase);
+    // With no base to compare, as for a new rule or options base rejects, `inBase` is left out.
+    const hasBase = baseResult !== undefined && !baseResult.configError;
+    const baseErrors = hasBase ? outputErrors(formCase, baseResult, formFixtureErrors, code) : [];
+    for (const error of headErrors) {
       // Base's output with the same code, whatever its description, and failing that the one with the same description.
       const identical = baseErrors.filter(base => base.outputCode === error.outputCode);
       const sameDesc = baseErrors.filter(base => base.output === error.output);
@@ -347,7 +376,7 @@ function conditionFormErrors(testCase: Case) {
       results.push({
         code,
         errors: error.errors,
-        ...(isNewRule ? {} : { inBase }),
+        ...(hasBase ? { inBase } : {}),
         output: error.output,
         outputCode: error.outputCode,
         condition,
@@ -355,7 +384,7 @@ function conditionFormErrors(testCase: Case) {
       });
     }
   }
-  if (truncated && !stopped) skipped.push(`only the first ${maxForms * 5} forms were tried`);
+  if (truncated && !stopped) skipped.push(`only the first ${maxForms * 3} forms were tried`);
   return { crashes, results, skipped };
 }
 
@@ -372,7 +401,7 @@ it('compares head and base', () => {
     const formErrors =
       headResult.crashed || headResult.fatal
         ? { crashes: [], results: [], skipped: [] as string[] }
-        : conditionFormErrors(testCase);
+        : conditionFormErrors(testCase, headResult);
     const addedErrors = [...plainErrors, ...formErrors.results];
     const kind = classify(testCase, baseResult, headResult);
     appendFileSync(
