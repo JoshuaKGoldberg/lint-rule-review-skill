@@ -3,8 +3,9 @@
 // Written for ESLint-style rules with typed linting, and suits typescript-eslint directly.
 // For a new rule with no base version, import the rule as both `head` and `base`.
 import { Linter } from 'eslint';
-import { appendFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, rmSync, writeFileSync } from 'node:fs';
 import * as path from 'node:path';
+import * as ts from 'typescript';
 import { it } from 'vitest'; // ADJUST: the repo's test runner
 
 import * as parser from '@typescript-eslint/parser';
@@ -16,11 +17,25 @@ const rootDir = path.join(__dirname, '..', 'fixtures'); // ADJUST: a folder with
 const defaultOptions: unknown[] = []; // ADJUST: rule options
 const output = '/tmp/compare-rule.jsonl'; // ADJUST: use a unique path. Results go to a file because some repos fail tests on console output.
 
+// Each case also runs under each of these compiler options, set on top of the case's own project, and is
+// labeled DEPENDS ON COMPILER OPTION when the rule's result changes, or TYPES CHANGE UNDER COMPILER OPTION
+// when only the types it reads do. Set to {} for a rule that never reads types.
+// strictNullChecks changes the types of nearly any case that mentions null, so only a changed result counts.
+// ADJUST: add options the rule's types depend on, such as `strict: false`.
+const variants: Record<string, { options: Record<string, boolean>; resultOnly?: boolean }> = {
+  exactOptionalPropertyTypes: { options: { exactOptionalPropertyTypes: true } },
+  noUncheckedIndexedAccess: { options: { noUncheckedIndexedAccess: true } },
+  strictFunctionTypes: { options: { strictFunctionTypes: false }, resultOnly: true },
+  strictNullChecks: { options: { strictNullChecks: false }, resultOnly: true },
+};
+
 interface Case {
   baseOptions?: unknown[]; // For options the base version's schema would reject
   code: string;
   // Reports the correct rule should give. Write this before running, so that results can't be rationalized afterward.
   expected: number;
+  // Reports the correct rule should give under an option in `variants`, where that differs from `expected`.
+  expectedUnder?: Record<string, number>;
   expectedOutput?: string; // Correct code after fixes, for a PR that adds or changes a fixer
   filename?: string; // Such as 'react.tsx'
   id: string;
@@ -55,8 +70,32 @@ const diagnostics = {
   meta: { schema: [], type: 'problem' },
 };
 
+// Reports the type of each identifier and property access, so that a case whose types change under a
+// compiler option is noticed even if the rule's own result happens not to.
+const types = {
+  create(context: any) {
+    return {
+      Program(node: any) {
+        const { program } = context.sourceCode.parserServices;
+        const checker = program.getTypeChecker();
+        const visit = (child: ts.Node) => {
+          if (ts.isIdentifier(child) || ts.isPropertyAccessExpression(child) || ts.isElementAccessExpression(child)) {
+            context.report({
+              message: `${child.getText()}: ${checker.typeToString(checker.getTypeAtLocation(child))}`,
+              node,
+            });
+          }
+          ts.forEachChild(child, visit);
+        };
+        visit(program.getSourceFile(context.filename));
+      },
+    };
+  },
+  meta: { schema: [], type: 'problem' },
+};
+
 function optionsFor(rule: string, testCase: Case) {
-  if (rule === 'diagnostics') return [];
+  if (rule === 'diagnostics' || rule === 'types') return [];
   if (rule === 'base' && testCase.baseOptions) return testCase.baseOptions;
   return testCase.options ?? defaultOptions;
 }
@@ -73,7 +112,7 @@ function config(rule: string, testCase: Case) {
         },
       },
       linterOptions: { reportUnusedDisableDirectives: 'off' },
-      plugins: { x: { rules: { base, diagnostics, head } as never } },
+      plugins: { x: { rules: { base, diagnostics, head, types } as never } },
       rules: {
         [`x/${rule}`]: ['error', ...optionsFor(rule, testCase)],
       } as never,
@@ -163,15 +202,105 @@ function outputErrors(testCase: Case, headResult: any, inputErrors: string[]) {
     .filter(({ errors }) => errors.length);
 }
 
+// Writes a tsconfig beside the case's project that extends it with one compiler option changed, so it
+// works in any repo, and the include list and everything else stay the case's own.
+const variantFiles: string[] = [];
+function variantProject(project: string, name: string) {
+  const original = path.resolve(rootDir, project);
+  const file = path.join(path.dirname(original), `tsconfig.compare-rule-${process.pid}-${name}-${variantFiles.length}.json`);
+  writeFileSync(file, JSON.stringify({ compilerOptions: variants[name].options, extends: `./${path.basename(original)}` }));
+  variantFiles.push(file);
+  return `./${path.relative(rootDir, file)}`;
+}
+
+// What a compiler option can change in the rule's results, kept small so that a case that doesn't depend on one stays quiet.
+function summarize(result: any, errors: unknown) {
+  return JSON.stringify([
+    result.crashed,
+    result.fatal,
+    result.fixedOutput,
+    result.fixParseError,
+    result.reports,
+    result.suggestions,
+    errors,
+  ]);
+}
+
+const failedVariants: string[] = [];
+let skippedHere: string[] = [];
+const variantProjects = new Map<string, string>();
+function variantDifferences(testCase: Case, baseResult: any, headResult: any, addedErrors: unknown) {
+  const original = summarize(headResult, addedErrors) + summarize(baseResult, undefined);
+  const originalKind = classify(testCase, baseResult, headResult);
+  const originalTypeList: string[] = run('types', testCase).reports;
+  const originalTypes = originalTypeList.join('\n');
+  const differences: Record<string, any> = {};
+  skippedHere = [];
+  for (const name of Object.keys(variants)) {
+    const project = testCase.project ?? './tsconfig.json';
+    const key = `${name}\0${project}`;
+    if (!variantProjects.has(key)) variantProjects.set(key, variantProject(project, name));
+    const variantCase = { ...testCase, project: variantProjects.get(key) };
+    const variantBase = run('base', variantCase);
+    const variantHead = run('head', variantCase);
+    const variantErrors = outputErrors(variantCase, variantHead, run('diagnostics', variantCase).reports);
+    const variantKind = classify({ ...variantCase, expected: testCase.expectedUnder?.[name] ?? testCase.expected }, variantBase, variantHead);
+    const variantTypeList: string[] = run('types', variantCase).reports;
+    const typesDiffer = variantTypeList.join('\n') !== originalTypes;
+    const resultDiffers =
+      summarize(variantHead, variantErrors) + summarize(variantBase, undefined) !== original ||
+      variantKind !== originalKind;
+    // A variant that can't even parse, or that a rule rejects because it requires the option, such as
+    // "This rule requires the `strictNullChecks` compiler option", says nothing about the case.
+    const optionNames = Object.keys(variants[name].options);
+    // A rule that only head refuses is a change to report, so it isn't skipped.
+    const refuses = (result: any, original: any) =>
+      result.reports.some((report: string) => optionNames.some(option => report.includes(option)) && !original.reports.includes(report));
+    if ((variantHead.fatal && !headResult.fatal) || (refuses(variantHead, headResult) && refuses(variantBase, baseResult))) {
+      failedVariants.push(name);
+      skippedHere.push(name);
+      continue;
+    }
+    if (!resultDiffers && !(typesDiffer && !variants[name].resultOnly)) continue;
+    differences[name] = {
+      base: variantBase,
+      head: variantHead,
+      kind: variantKind,
+      outputErrors: variantErrors,
+      resultDiffers,
+      typeChanges: typesDiffer
+        ? [
+            ...originalTypeList.filter(type => !variantTypeList.includes(type)).map(type => `- ${type}`),
+            ...variantTypeList.filter(type => !originalTypeList.includes(type)).map(type => `+ ${type}`),
+          ]
+        : undefined,
+      typesDiffer,
+    };
+  }
+  return differences;
+}
+
 it('compares head and base', () => {
   writeFileSync(output, '');
+  for (const testCase of cases) {
+    for (const name of Object.keys(testCase.expectedUnder ?? {})) {
+      if (!(name in variants)) throw new Error(`expectedUnder names ${name}, which isn't in variants`);
+    }
+  }
   let baseCrashes = 0;
+  let dependent = 0;
+  try {
   for (const testCase of cases) {
     const baseResult = run('base', testCase);
     if (baseResult.crashed) baseCrashes++;
     const headResult = run('head', testCase);
     const fixtureErrors = run('diagnostics', testCase).reports;
     const addedErrors = outputErrors(testCase, headResult, fixtureErrors);
+    const optionRuns = variantDifferences(testCase, baseResult, headResult, addedErrors);
+    const optionNames = Object.keys(optionRuns).filter(name => optionRuns[name].resultDiffers);
+    // The rule gave the same result, but the types it reads changed, so check that it should have.
+    const typeNames = Object.keys(optionRuns).filter(name => !optionRuns[name].resultDiffers);
+    if (optionNames.length || typeNames.length) dependent++;
     const kind = classify(testCase, baseResult, headResult);
     appendFileSync(
       output,
@@ -182,11 +311,27 @@ it('compares head and base', () => {
         fixtureErrors,
         head: headResult,
         id: testCase.id,
-        kind: addedErrors.length ? `${kind} + OUTPUT ADDS ERRORS` : kind,
+        kind:
+          kind +
+          (addedErrors.length ? ' + OUTPUT ADDS ERRORS' : '') +
+          (optionNames.length ? ` + DEPENDS ON COMPILER OPTION (${optionNames.join(', ')})` : '') +
+          (typeNames.length ? ` + TYPES CHANGE UNDER COMPILER OPTION (${typeNames.join(', ')})` : ''),
+        // Only the options under which the result or the types differ from the case's own project.
+        optionRuns: optionNames.length || typeNames.length ? optionRuns : undefined,
+        // Options that didn't parse or that the rule rejects for this case, so they did not run.
+        variantsSkipped: skippedHere.length ? skippedHere : undefined,
         outputErrors: addedErrors,
       })}\n`,
     );
   }
+  } finally {
+    for (const file of variantFiles) rmSync(file, { force: true });
+  }
+  // Proof that each option ran, so that a case without a label can be told apart from a skipped run.
+  appendFileSync(
+    output,
+    `${JSON.stringify({ kind: 'COMPILER OPTION SUMMARY', casesThatDepend: dependent, optionsRun: Object.keys(variants).filter(name => !failedVariants.includes(name)), variantsSkipped: [...new Set(failedVariants)] })}\n`,
+  );
   if (cases.length > 1 && baseCrashes === cases.length && head !== (base as unknown)) {
     // Results above would all read as FIXED BY PR, which is almost certainly wrong.
     appendFileSync(
@@ -194,4 +339,4 @@ it('compares head and base', () => {
       `${JSON.stringify({ kind: 'HARNESS PROBLEM: base crashed on every case. Check baseOptions.' })}\n`,
     );
   }
-});
+}, 600_000); // Each compiler option builds its own program, so allow a long run.
