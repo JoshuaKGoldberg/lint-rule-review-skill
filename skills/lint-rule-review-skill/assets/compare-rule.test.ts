@@ -236,6 +236,8 @@ function variantDifferences(testCase: Case, baseResult: any, headResult: any, ad
   const originalTypes = originalTypeList.join('\n');
   const differences: Record<string, any> = {};
   skippedHere = [];
+  // A case that is already FATAL under its own project has a fixture problem to fix first.
+  if (headResult.fatal) return differences;
   for (const name of Object.keys(variants)) {
     const project = testCase.project ?? './tsconfig.json';
     const key = `${name}\0${project}`;
@@ -255,7 +257,7 @@ function variantDifferences(testCase: Case, baseResult: any, headResult: any, ad
     const optionNames = Object.keys(variants[name].options);
     // A rule that only head refuses is a change to report, so it isn't skipped.
     const refuses = (result: any, original: any) =>
-      result.reports.some((report: string) => optionNames.some(option => report.includes(option)) && !original.reports.includes(report));
+      result.reports.some((report: string) => !report.startsWith('FATAL') && /requires?\b/i.test(report) && optionNames.some(option => report.includes(option)) && !original.reports.includes(report));
     if ((variantHead.fatal && !headResult.fatal) || (refuses(variantHead, headResult) && refuses(variantBase, baseResult))) {
       failedVariants.push(name);
       skippedHere.push(name);
