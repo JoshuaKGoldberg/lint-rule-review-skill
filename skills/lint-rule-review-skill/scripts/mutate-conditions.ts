@@ -529,9 +529,10 @@ async function main() {
 				killTests();
 			}, timeoutSeconds * 1000);
 
-			// On Windows, a detached child gets its own console window unless it's hidden.
+			// On Windows, a detached shell has no console, so each program it starts opens a visible one.
+			// Process groups don't exist there, so only detach elsewhere.
 			child = spawn(test, {
-				detached: true,
+				detached: process.platform !== "win32",
 				shell: true,
 				stdio: "ignore",
 				windowsHide: true,
