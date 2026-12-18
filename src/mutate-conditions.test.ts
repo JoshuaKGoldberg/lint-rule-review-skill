@@ -410,7 +410,10 @@ describe(findMutants, () => {
 });
 
 describe(killTree, () => {
-	function fakeChild(exitCode: null | number = null) {
+	function fakeChild(
+		exitCode: null | number = null,
+		signalCode: NodeJS.Signals | null = null,
+	) {
 		const kill = vi.fn();
 
 		return {
@@ -418,7 +421,7 @@ describe(killTree, () => {
 				exitCode,
 				kill,
 				pid: 1234,
-				signalCode: null,
+				signalCode,
 			} as unknown as ChildProcess,
 			kill,
 		};
@@ -430,19 +433,28 @@ describe(killTree, () => {
 
 		killTree(child, "win32", run);
 
-		expect(run).toHaveBeenCalledWith("taskkill", ["/pid", "1234", "/t", "/f"]);
+		expect(run).toHaveBeenCalledWith(
+			expect.stringMatching(/System32[/\\]taskkill\.exe$/),
+			["/pid", "1234", "/t", "/f"],
+		);
 		expect(kill).not.toHaveBeenCalled();
 	});
 
-	it("leaves an exited shell's process ID alone on Windows", () => {
-		const { child, kill } = fakeChild(0);
-		const run = vi.fn();
+	it.each([
+		["exited", 0, null],
+		["was killed", null, "SIGTERM"],
+	] as const)(
+		"leaves the process ID alone on Windows once the shell %s",
+		(_, exitCode, signalCode) => {
+			const { child, kill } = fakeChild(exitCode, signalCode);
+			const run = vi.fn();
 
-		killTree(child, "win32", run);
+			killTree(child, "win32", run);
 
-		expect(run).not.toHaveBeenCalled();
-		expect(kill).not.toHaveBeenCalled();
-	});
+			expect(run).not.toHaveBeenCalled();
+			expect(kill).not.toHaveBeenCalled();
+		},
+	);
 
 	it("kills the shell itself when taskkill fails", () => {
 		const { child, kill } = fakeChild();

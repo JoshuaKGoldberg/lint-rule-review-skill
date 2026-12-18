@@ -390,8 +390,14 @@ export function findMutants(
 export function killTree(
 	child: ChildProcess,
 	platform: NodeJS.Platform = process.platform,
+	// The full path, since Windows would otherwise look in the repo under test first.
+	// A timeout keeps a stuck taskkill from blocking the restore of the rule file.
 	run: (file: string, args: string[]) => unknown = (file, args) =>
-		execFileSync(file, args, { stdio: "ignore", windowsHide: true }),
+		execFileSync(file, args, {
+			stdio: "ignore",
+			timeout: 10_000,
+			windowsHide: true,
+		}),
 ) {
 	if (child.pid === undefined) {
 		return;
@@ -401,7 +407,14 @@ export function killTree(
 		if (platform !== "win32") {
 			process.kill(-child.pid, "SIGKILL");
 		} else if (child.exitCode === null && child.signalCode === null) {
-			run("taskkill", ["/pid", String(child.pid), "/t", "/f"]);
+			run(
+				path.join(
+					process.env.SystemRoot ?? "C:\\Windows",
+					"System32",
+					"taskkill.exe",
+				),
+				["/pid", String(child.pid), "/t", "/f"],
+			);
 		}
 	} catch {
 		child.kill("SIGKILL");
@@ -678,6 +691,7 @@ async function main() {
 			});
 			child.on("close", (code) => {
 				// Anything left in the background, such as a server, would keep serving the last mutant.
+				// Windows can't find those once the shell has exited, so they stay running there.
 				killTests();
 				child = undefined;
 				clearTimeout(timer);
