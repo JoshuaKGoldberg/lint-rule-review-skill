@@ -386,7 +386,7 @@ function conditionFormErrors(testCase: Case, plainResult: any) {
       skipped.push(`head reported a fatal error on the form for ${condition} (condition is ${branch})`);
       continue;
     }
-    const outputCodes = [headResult.fixedOutput, ...headResult.suggestions.map((suggestion: any) => suggestion.output)];
+    const outputCodes = [headResult.fixedOutput, ...(headResult.suggestions ?? []).map((suggestion: any) => suggestion.output)];
     // An output that left the form alone can't have lost its narrowing. Any change counts, even one far from the
     // condition, because an enclosing condition or an early `return` guard can be the cause.
     if (!outputCodes.some(output => output !== undefined && output !== code)) continue;
@@ -467,7 +467,7 @@ function variantDifferences(testCase: Case, baseResult: any, headResult: any, ad
     const project = testCase.project ?? './tsconfig.json';
     const key = `${name}\0${project}`;
     if (!variantProjects.has(key)) variantProjects.set(key, variantProject(project, name));
-    const variantCase = { ...testCase, project: variantProjects.get(key) };
+    const variantCase = { ...testCase, project: variantProjects.get(key)! };
     const variantBase = run('base', variantCase);
     const variantHead = run('head', variantCase);
     const variantErrors = outputErrors(variantCase, variantHead, run('diagnostics', variantCase).reports);
