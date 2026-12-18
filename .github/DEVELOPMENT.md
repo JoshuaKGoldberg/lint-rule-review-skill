@@ -77,3 +77,29 @@ Add `--watch` to keep the type checker running in a watch mode that updates the 
 ```shell
 pnpm tsc --watch
 ```
+
+## Validating skill changes
+
+Test a change to the skill's wording on pull requests it wasn't written from.
+That shows whether it helps beyond the one case it came from.
+
+1. Pick a real pull request where the check should matter.
+2. Before any run, write down what the real reviewer found and how you'll score it.
+   Don't change the scoring afterward.
+3. Copy `skills/` from before and after the change, such as with `git archive <commit> skills`.
+4. Check out the commit the real reviewer saw, installed and built, with one worktree per run.
+5. Have a subagent review it with each copy, at least twice each.
+6. Score each review against what you wrote down.
+
+Run only a few reviews at once, and tell them never to `pkill`.
+
+### Keep later information out
+
+Reviewers shouldn't see anything written after the real review:
+
+- Add `created:<YYYY-MM-DD` to every GitHub search, then check the transcripts for it.
+- `gh issue view` and `gh pr view` include later comments, so tell reviewers to ignore those.
+- Use only git history reachable from `HEAD`.
+- Don't read the pull request's own review comments.
+
+Run GitHub searches one at a time, or GitHub's rate limit will block them.
