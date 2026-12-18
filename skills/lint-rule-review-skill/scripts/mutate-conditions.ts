@@ -390,7 +390,6 @@ export function findMutants(
 export function killTree(
 	child: ChildProcess,
 	platform: NodeJS.Platform = process.platform,
-	// The full path, since Windows would otherwise look in the repo under test first.
 	// A timeout keeps a stuck taskkill from blocking the restore of the rule file.
 	run: (file: string, args: string[]) => unknown = (file, args) =>
 		execFileSync(file, args, {
@@ -407,6 +406,7 @@ export function killTree(
 		if (platform !== "win32") {
 			process.kill(-child.pid, "SIGKILL");
 		} else if (child.exitCode === null && child.signalCode === null) {
+			// The full path, since Windows would otherwise look in the repo under test first.
 			run(
 				path.join(
 					process.env.SystemRoot ?? "C:\\Windows",
