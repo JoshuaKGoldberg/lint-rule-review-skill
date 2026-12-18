@@ -103,13 +103,3 @@ Reviewers shouldn't see anything written after the real review:
 - Don't read the pull request's own review comments.
 
 Run GitHub searches one at a time, or GitHub's rate limit will block them.
-
-### Results for #99
-
-"Before" is `1aaa466` and "after" is `6afd927` (#88), with two runs each.
-
-- History search, on typescript-eslint#11789: no effect.
-  Neither "before" run searched, and the one "after" run that did found nothing.
-- `super` and similar expressions, on a small `prefer-for-of` fixer made for the test: "before" found the bug 0 of 2 times, "after" 1 of 2.
-  The skill already names this exact case, so this only shows whether reviewers run it.
-  Two runs is too few to call it a win.
