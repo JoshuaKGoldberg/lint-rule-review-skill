@@ -172,6 +172,26 @@ The harness can't see the type behind a destructuring default or an index read, 
 Add a case with `expectedUnder` when the correct count differs under an option.
 It also compiles head's fix and suggestion output, and when an output has an error its input doesn't, it adds `OUTPUT ADDS ERRORS` to the case's `kind` and lists the errors under `outputErrors`.
 Treat each as output that doesn't parse or type-check, as step 5 defines it, rather than judging it by what the output does at runtime.
+A rewritten condition that loses narrowing only fails when later code relies on it, so the harness also reruns each case in a second form.
+It does this for each expression statement that is a binary, logical, unary, member, or call expression, and for each `if`, trying up to 40 forms that a fix or suggestion changes, out of at most 120, and the conditions that a fix or suggestion edits go first.
+If a note says it stopped early, split the case so that each has fewer statements.
+Each statement becomes an `if`/`else`, and each `if` gets the reads at the start of one branch, adding the branch if it's missing.
+The reads are every variable and dotted path the condition mentions, as a value that must not be null or undefined, and they go in one branch only.
+Then it compiles head's fix and suggestion output in that form.
+Those results appear in `outputErrors` with `condition` and `readsWhen` saying which statement the form was made from and which branch read, `code` and `outputCode` holding the form and what the fix or suggestion made of it, and `inBase` saying whether base's output has the same errors.
+An `inBase` error is still a finding when the PR touches that shape or claims to make it safe, and otherwise it's an existing bug.
+Treat one as a real finding when the output narrows less than the input, such as `foo?.bar === null` leaving `foo` possibly `undefined` in the else branch.
+Don't excuse a fix or suggestion because the rule is meant to rewrite the check, because narrowing is what the rewrite has to keep.
+Only errors from the reads count, plus any parse error in the output, and a read that is only nullable in the output shows when it wasn't before, so it only checks null and undefined narrowing, and the reads use `satisfies`, so they need TypeScript 4.9 or newer.
+A read that fails with `A read does not satisfy {}.` is a value that may be null, undefined, or `unknown`.
+Any read error can also come from the fix changing a declared type, most often from `any` to `unknown`, which gives messages such as `'foo' is of type 'unknown'.` or `Property 'bar' does not exist on type 'never'.`, so when the output changed a declaration or type annotation of what it reads, and no condition or guard before the read changed, judge the error as a type change, as the Suggestions bullet in extra-checks.md does, and say that you did.
+Each form compiles every fix and suggestion in the case, so a case with dozens of them can take a minute or more, and the results file is written as each case finishes.
+For `typeof`, `instanceof`, discriminant, or type predicate narrowing, and for any condition that isn't one of those statements, such as a ternary, a loop test, a `return`, an arrow function's expression body, or a `const` that holds the condition, write the cases with the reads yourself.
+A form counts when a fix or suggestion changes anything in it, because a rewrite of an enclosing condition or an early `return` guard can lose narrowing too, so `condition` can name a later statement that lost narrowing because of an earlier rewrite.
+A form can also be reported where the bare statement isn't, for a rule that only checks conditions, so such a result describes the `if` shape and not the case as written.
+A ternary, a `const`, or an arrow function's expression body gets no form and no note, so a clean result there doesn't mean it was checked.
+Forms it couldn't try, and forms where head crashed, appear under `conditionFormSkipped` and `conditionFormCrashes`, and a crash that base doesn't have adds `CRASH IN CONDITION FORM` to `kind`.
+For a new rule, or when base rejects the options, `inBase` is left out.
 Read `CHANGED OUTPUT` results yourself, because a changed message or fix may be the bug, and ignore any case with `fixtureErrors` until its fixture compiles, unless its only `fixtureErrors` are a missing module, export, or declaration, or ones the rule exists to report, such as a duplicate declaration for `no-redeclare`.
 For a rule that uses type information, first declare what's missing with the type the case intends and rerun, and if the result changes, use the declared version as the case.
 Step 5 counts these as input that compiles.
