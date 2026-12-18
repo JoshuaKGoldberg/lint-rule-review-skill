@@ -1,4 +1,9 @@
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import {
+	type ChildProcess,
+	execFileSync,
+	spawn,
+	spawnSync,
+} from "node:child_process";
 import {
 	chmodSync,
 	existsSync,
@@ -15,13 +20,14 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import * as ts from "typescript";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
 	backupPath,
 	fileDiff,
 	findHunkReverts,
 	findMutants,
+	killTree,
 	parseArgs,
 	parseLines,
 } from "../skills/lint-rule-review-skill/scripts/mutate-conditions.ts";
@@ -401,6 +407,52 @@ describe(findMutants, () => {
 			expect(guard?.likelyTypeOnly).toBe(false);
 		},
 	);
+});
+
+describe(killTree, () => {
+	function fakeChild(exitCode: null | number = null) {
+		const kill = vi.fn();
+
+		return {
+			child: {
+				exitCode,
+				kill,
+				pid: 1234,
+				signalCode: null,
+			} as unknown as ChildProcess,
+			kill,
+		};
+	}
+
+	it("ends the whole process tree with taskkill on Windows", () => {
+		const { child, kill } = fakeChild();
+		const run = vi.fn();
+
+		killTree(child, "win32", run);
+
+		expect(run).toHaveBeenCalledWith("taskkill", ["/pid", "1234", "/t", "/f"]);
+		expect(kill).not.toHaveBeenCalled();
+	});
+
+	it("leaves an exited shell's process ID alone on Windows", () => {
+		const { child, kill } = fakeChild(0);
+		const run = vi.fn();
+
+		killTree(child, "win32", run);
+
+		expect(run).not.toHaveBeenCalled();
+		expect(kill).not.toHaveBeenCalled();
+	});
+
+	it("kills the shell itself when taskkill fails", () => {
+		const { child, kill } = fakeChild();
+
+		killTree(child, "win32", () => {
+			throw new Error("taskkill failed");
+		});
+
+		expect(kill).toHaveBeenCalledWith("SIGKILL");
+	});
 });
 
 describe("running the script", { timeout: 30_000 }, () => {

@@ -381,6 +381,34 @@ export function findMutants(
 }
 
 /**
+ * Stops a test run and everything it started, since test runners start their own workers.
+ * Elsewhere the shell leads its own process group, so the whole group is killed.
+ * Windows has no process groups, so taskkill ends the shell's process tree instead.
+ * That only works while the shell is running: once it exits, Windows can't tell what it started,
+ * and its process ID may already belong to an unrelated process.
+ */
+export function killTree(
+	child: ChildProcess,
+	platform: NodeJS.Platform = process.platform,
+	run: (file: string, args: string[]) => unknown = (file, args) =>
+		execFileSync(file, args, { stdio: "ignore", windowsHide: true }),
+) {
+	if (child.pid === undefined) {
+		return;
+	}
+
+	try {
+		if (platform !== "win32") {
+			process.kill(-child.pid, "SIGKILL");
+		} else if (child.exitCode === null && child.signalCode === null) {
+			run("taskkill", ["/pid", String(child.pid), "/t", "/f"]);
+		}
+	} catch {
+		child.kill("SIGKILL");
+	}
+}
+
+/**
  * Parses command line options, rejecting any this script doesn't know.
  */
 export function parseArgs(argv: string[]) {
@@ -545,16 +573,9 @@ async function main() {
 
 	let child: ChildProcess | undefined;
 
-	// Test runners start their own workers, so kill the whole process group, not just the shell.
 	const killTests = () => {
-		if (!child?.pid) {
-			return;
-		}
-
-		try {
-			process.kill(-child.pid, "SIGKILL");
-		} catch {
-			child.kill("SIGKILL");
+		if (child) {
+			killTree(child);
 		}
 	};
 
