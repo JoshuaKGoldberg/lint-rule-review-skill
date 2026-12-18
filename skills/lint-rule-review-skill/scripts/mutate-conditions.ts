@@ -382,7 +382,7 @@ export function findMutants(
 
 /**
  * Stops a test run and everything it started, since test runners start their own workers.
- * Elsewhere the shell leads its own process group, so the whole group is killed.
+ * Elsewhere `runTests` detaches the shell, so it leads its own process group and the whole group is killed.
  * Windows has no process groups, so taskkill ends the shell's process tree instead.
  * That only works while the shell is running: once it exits, Windows can't tell what it started,
  * and its process ID may already belong to an unrelated process.
