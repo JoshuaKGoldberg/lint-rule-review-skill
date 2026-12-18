@@ -643,7 +643,14 @@ async function main() {
 				killTests();
 			}, timeoutSeconds * 1000);
 
-			child = spawn(test, { detached: true, shell: true, stdio: "ignore" });
+			// On Windows, a detached shell has no console, so each program it starts opens a visible one.
+			// Process groups don't exist there, so only detach elsewhere.
+			child = spawn(test, {
+				detached: process.platform !== "win32",
+				shell: true,
+				stdio: "ignore",
+				windowsHide: true,
+			});
 			// Without a listener, a failed spawn would crash the run.
 			child.on("error", () => {
 				resolve("fail");

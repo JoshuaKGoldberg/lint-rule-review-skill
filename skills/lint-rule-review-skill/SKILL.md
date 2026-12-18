@@ -162,6 +162,14 @@ Save the base version beside the rule, for example with `git show <base>:./<rule
 If the PR also changes utilities the rule uses, a single base file would import head's versions, so save a copy of base's whole source folder beside `src` and import the base rule from there.
 Then copy [assets/compare-rule.test.ts](assets/compare-rule.test.ts) beside the rule's tests and adjust its marked lines.
 It sorts each case by comparing report counts, and it also records messages, ranges, fix output, suggestions, crashes, and compile errors in each fixture.
+It also reruns each case under `exactOptionalPropertyTypes`, `noUncheckedIndexedAccess`, `strictFunctionTypes: false`, and `strictNullChecks: false`, on top of the case's own project, and adds `DEPENDS ON COMPILER OPTION (name)` to `kind` when the result changes, `TYPES CHANGE UNDER COMPILER OPTION (name)` when only types in the fixture do, and `optionRuns` with the differences, where `typeChanges` lists the types that changed.
+The reruns cost a few seconds per option for each distinct `project` while its program builds, and little per case after that, so run the harness in the background or with a long timeout.
+Read each label and decide what the rule should do under that option, because a result that stays the same while the types change can be the bug.
+The harness lists type changes for `exactOptionalPropertyTypes` and `noUncheckedIndexedAccess` only, so for `strictNullChecks` and `strictFunctionTypes` it labels a result change and nothing else, and `strict: false` is not one of the four, so add it to `variants` if the rule reads what it turns off.
+A label can also come from `expectedUnder` alone, when the right count differs and the reports are the same.
+A case with no label ran under every option with no change the harness could see, and the `COMPILER OPTION SUMMARY` line of the results names the options that ran for every case and, under `variantsSkipped`, any that didn't parse or that base and head both refuse (a case's own `variantsSkipped` says which), and a case whose own project already makes the rule refuse isn't covered, which you report instead of treating as unchanged, so these runs are never "Not checked".
+The harness can't see the type behind a destructuring default or an index read, so where the rule reads an index, an optional property, or null, work out the right count under each option and set `expectedUnder`.
+Add a case with `expectedUnder` when the correct count differs under an option.
 It also compiles head's fix and suggestion output, and when an output has an error its input doesn't, it adds `OUTPUT ADDS ERRORS` to the case's `kind` and lists the errors under `outputErrors`.
 Treat each as output that doesn't parse or type-check, as step 5 defines it, rather than judging it by what the output does at runtime.
 A rewritten condition that loses narrowing only fails when later code relies on it, so the harness also reruns each case in a second form.
