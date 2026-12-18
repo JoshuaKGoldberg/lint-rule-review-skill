@@ -381,6 +381,47 @@ export function findMutants(
 }
 
 /**
+ * Stops a test run and everything it started, since test runners start their own workers.
+ * Elsewhere `runTests` detaches the shell, so it leads its own process group and the whole group is killed.
+ * Windows has no process groups, so taskkill ends the shell's process tree instead.
+ * That only works while the shell is running: once it exits, Windows can't tell what it started,
+ * and its process ID may already belong to an unrelated process.
+ */
+export function killTree(
+	child: ChildProcess,
+	platform: NodeJS.Platform = process.platform,
+	// A timeout keeps a stuck taskkill from blocking the restore of the rule file.
+	run: (file: string, args: string[]) => unknown = (file, args) =>
+		execFileSync(file, args, {
+			stdio: "ignore",
+			timeout: 10_000,
+			windowsHide: true,
+		}),
+) {
+	if (child.pid === undefined) {
+		return;
+	}
+
+	try {
+		if (platform !== "win32") {
+			process.kill(-child.pid, "SIGKILL");
+		} else if (child.exitCode === null && child.signalCode === null) {
+			// The full path, since Windows would otherwise look in the repo under test first.
+			run(
+				path.join(
+					process.env.SystemRoot ?? "C:\\Windows",
+					"System32",
+					"taskkill.exe",
+				),
+				["/pid", String(child.pid), "/t", "/f"],
+			);
+		}
+	} catch {
+		child.kill("SIGKILL");
+	}
+}
+
+/**
  * Parses command line options, rejecting any this script doesn't know.
  */
 export function parseArgs(argv: string[]) {
@@ -545,16 +586,9 @@ async function main() {
 
 	let child: ChildProcess | undefined;
 
-	// Test runners start their own workers, so kill the whole process group, not just the shell.
 	const killTests = () => {
-		if (!child?.pid) {
-			return;
-		}
-
-		try {
-			process.kill(-child.pid, "SIGKILL");
-		} catch {
-			child.kill("SIGKILL");
+		if (child) {
+			killTree(child);
 		}
 	};
 
@@ -657,6 +691,7 @@ async function main() {
 			});
 			child.on("close", (code) => {
 				// Anything left in the background, such as a server, would keep serving the last mutant.
+				// Windows can't find those once the shell has exited, so they stay running there.
 				killTests();
 				child = undefined;
 				clearTimeout(timer);
